@@ -116,7 +116,7 @@ local function pocketRequest(sender, item, amount, address, followUp)
     }
 end
 
-local function runPocketRequest(sender, item, amount, address, followUp)
+local function runPocketRequest(sender, item, amount, address)
     local storedCount = 0
     for _, storedItem in pairs(stock.stock(true)) do
         if storedItem.name == item then
@@ -129,7 +129,31 @@ local function runPocketRequest(sender, item, amount, address, followUp)
             name = item
         })
         log("Sent "..count.." copies of "..item.." to "..address, sender)
+        return true
     end
+    return false
+end
+
+local function fillPocket(sender, item, amount)
+    promises[#promises + 1] = {
+        command = "fillPocket",
+        sender = sender,
+        item = item,
+        amount = amount or item.maxCount
+    }
+end
+
+local function runFillPocket(sender, item, amount)
+    for _, pocketItem in ipairs(pocket.list()) do
+        if pocketItem.name == item.name then
+            if pocketItem.count >= amount then
+                    inventory.addItemToPlayer("Up", {name = item.name, count = amount})
+                return true
+            end
+            return false
+        end
+    end
+    return false
 end
 
 local function processPromises()
@@ -140,18 +164,18 @@ local function processPromises()
             if request.command == "emptyPocket" then
                 runEmptyPocket(request.sender)
                 table.insert(completedPromises, index)
+            elseif request.command == "fillPocket" then
+                local successful =runFillPocket(request.sender, request.item, request.amount)
+                if successful then
+                    table.insert(completedPromises, index)
+                end
             elseif request.command == "pocketRequest" then
-                runPocketRequest(request.sender, request.item, request.amount, request.address, request.followUp)
-                table.insert(completedPromises, index)
-                if request.followUp then
-                    table.insert(followUps, {
-                        command = "pocketRequest",
-                        sender = sender,
-                        item = followUp.item,
-                        amount = followUp.amount or followUp.item.maxCount,
-                        address = followUp.address or settings.storageAddress,
-                        followUp = followUp.followUp
-                    })
+                local successful = runPocketRequest(request.sender, request.item, request.amount)
+                if successful then
+                    table.insert(completedPromises, index)
+                    if request.followUp then
+                        table.insert(followUps, request.followUp)
+                    end
                 end
             else
                 error("This line should be unreachable. How did you do that?")
@@ -159,6 +183,9 @@ local function processPromises()
         end
         for _, index in ipairs(completedPromises) do
             table.remove(promises, index)
+        end
+        for _, followUp in ipairs(followUps) do
+            followUp()
         end
         sleep(0.1)
     end

@@ -55,7 +55,13 @@ local function requestItem(item, amount, address)
             arguments = {
                 item = item,
                 amount = amount,
-                address = address
+                address = address,
+                followUp = {
+                    sender = myName,
+                    command = "fillPocket",
+                    item = item,
+                    amount = amount
+                }
             }
         },
         "HiveStorage"
