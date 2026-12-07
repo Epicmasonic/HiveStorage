@@ -66,10 +66,26 @@ local function ping(sender, id)
     log("Got pinged", sender)
 end
 
-local pocketRequests = {}
+local function getStock(sender, id)
+    rednet.send(
+        id,
+        {
+            sender = "Server",
+            command = "success",
+            arguments = {
+                successful = "getStock",
+                returnValue = stock.stock(true)
+            }
+        },
+        "HiveStorage"
+    )
+    log("Checked storage", sender)
+end
+
+local promises = {}
 
 local function emptyPocket(sender)
-    pocketRequests[#pocketRequests + 1] = {
+    promises[#promises + 1] = {
         command = "emptyPocket",
         sender = sender
     }
@@ -89,50 +105,62 @@ local function runEmptyPocket(sender)
     log("Emptied your inventory", sender)
 end
 
-local function pocketRequest(sender, item, amount, address)
-    pocketRequests[#pocketRequests + 1] = {
+local function pocketRequest(sender, item, amount, address, followUp)
+    promises[#promises + 1] = {
         command = "pocketRequest",
         sender = sender,
         item = item,
         amount = amount or item.maxCount,
-        address = address
+        address = address or settings.storageAddress,
+        followUp = followUp
     }
 end
 
-local function processPocketRequests()
+local function runPocketRequest(sender, item, amount, address, followUp)
+    local storedCount = 0
+    for _, storedItem in pairs(stock.stock(true)) do
+        if storedItem.name == item then
+            storedCount = storedItem.count
+        end
+    end
+    if storedCount >= amount then
+        local count = stock.requestFiltered(address, {
+            _requestCount = amount,
+            name = item
+        })
+        log("Sent "..count.." copies of "..item.." to "..address, sender)
+    end
+end
+
+local function processPromises()
     while true do
-        local request = table.remove(pocketRequests, 1)
-        if not request then
-            sleep(0.1)
-        elseif request.command == "emptyPocket" then
-            runEmptyPocket(request.sender)
-        else
-            local item = request.item
-            local count = stock.requestFiltered(request.address, {
-                _requestCount = request.amount,
-                name = item.name,
-                displayName = item.displayName
-            })
-
-            log("Sent "..count.." copies of "..item.displayName.." to "..request.address, request.sender)
-
-            if inventory and count > 0 and request.address == settings.inventoryAddress then
-                while true do
-                    local foundCount = 0
-                    for _, foundItem in ipairs(pocket.list()) do
-                        if foundItem.name == item.name then
-                            foundCount = foundCount + foundItem.count
-                        end
-                    end
-
-                    if foundCount >= count then
-                        break
-                    end
-                    sleep(1)
+        completedPromises = {}
+        followUps = {}
+        for index, request in ipairs(promises) do
+            if request.command == "emptyPocket" then
+                runEmptyPocket(request.sender)
+                table.insert(completedPromises, index)
+            elseif request.command == "pocketRequest" then
+                runPocketRequest(request.sender, request.item, request.amount, request.address, request.followUp)
+                table.insert(completedPromises, index)
+                if request.followUp then
+                    table.insert(followUps, {
+                        command = "pocketRequest",
+                        sender = sender,
+                        item = followUp.item,
+                        amount = followUp.amount or followUp.item.maxCount,
+                        address = followUp.address or settings.storageAddress,
+                        followUp = followUp.followUp
+                    })
                 end
-                inventory.addItemToPlayer("Up", {name = item.name, count = count})
+            else
+                error("This line should be unreachable. How did you do that?")
             end
         end
+        for _, index in ipairs(completedPromises) do
+            table.remove(promises, index)
+        end
+        sleep(0.1)
     end
 end
 
@@ -146,24 +174,12 @@ local function listenForRequests()
         message.sender = message["sender"] or ("computer ID "..textutils.serialize(id))
         if message.command == "ping" then
             ping(message.sender, id)
+        elseif message.command == "getStock" then
+            getStock(message.sender, id)
         elseif message.command == "emptyPocket" then
             emptyPocket(message.sender)
         elseif message.command == "pocketRequest" then
             pocketRequest(message.sender, message.arguments.item, message.arguments.amount, message.arguments.address)
-        elseif message.command == "getStock" then
-            rednet.send(
-                id,
-                {
-                    sender = "Server",
-                    command = "success",
-                    arguments = {
-                        successful = "getStock",
-                        returnValue = stock.stock(true)
-                    }
-                },
-                "HiveStorage"
-            )
-            log("Checked storage", message.sender)
         else
             log("Got something weird:\n"..textutils.serialize(message), "Computer ID "..id)
         end
@@ -174,7 +190,7 @@ log("Started running", "Server", true)
  -- I'm not super sure what a `xpcall` is but Copilot said to use it so that the modem will actually close when the program breaks. -- It looks a lot like a try catch?
 local ok, errorMessage = xpcall(
     function()
-        parallel.waitForAll(listenForRequests, processPocketRequests)
+        parallel.waitForAll(listenForRequests, processPromises)
     end,
     debug.traceback
 )
